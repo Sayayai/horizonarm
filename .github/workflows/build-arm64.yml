@@ -263,6 +263,18 @@ jobs:
           fi
           echo "active=$ACTIVE" >> "$GITHUB_OUTPUT"
 
+      - name: 挂载额外 8G Swap (/swapfile_extra) 防止内存溢出 (OOM 143)
+        if: steps.check.outputs.active == 'true'
+        run: |
+          if [ ! -f /swapfile_extra ]; then
+            sudo fallocate -l 8G /swapfile_extra || sudo dd if=/dev/zero of=/swapfile_extra bs=1M count=8192 status=none
+            sudo chmod 600 /swapfile_extra
+            sudo mkswap /swapfile_extra
+            sudo swapon /swapfile_extra
+          fi
+          swapon --show
+          free -h
+
       - name: 检出本仓库脚本与补丁
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.check.outputs.active == 'true'
@@ -366,6 +378,18 @@ jobs:
             fi
           fi
           echo "active=$BUILD_LEG" >> "$GITHUB_OUTPUT"
+
+      - name: 挂载额外 8G Swap (/swapfile_extra) 防止 SDK 编译内存溢出 (OOM 143)
+        if: steps.check.outputs.active == 'true'
+        run: |
+          if [ ! -f /swapfile_extra ]; then
+            sudo fallocate -l 8G /swapfile_extra || sudo dd if=/dev/zero of=/swapfile_extra bs=1M count=8192 status=none
+            sudo chmod 600 /swapfile_extra
+            sudo mkswap /swapfile_extra
+            sudo swapon /swapfile_extra
+          fi
+          swapon --show
+          free -h
 
       - name: 检出本仓库脚本与补丁
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
