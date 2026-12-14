@@ -74,12 +74,16 @@ for patch in "${PATCH_FILES[@]}"; do
 done
 
 # 将补丁变动提交到本地 Git 树
-# prebuilt_game.py 依赖 git archive HEAD (tracked_blobs) 构建 SDK，提交后可确保 SDK 与二进制完全包含补丁内容
+# prebuilt_game.py 依赖 git archive HEAD (tracked_blobs) 与 HEAD 提交哈希构建/校验 SDK，
+# 固定提交时间戳可保证不同架构 Runner 生成完全一致的 HEAD SHA，避免 gather 阶段因 build.commit 不同报错
 if [ -n "$(git status --porcelain)" ]; then
+  UPSTREAM_DATE="$(git show -s --format=%cI HEAD 2>/dev/null || echo '2026-01-01T00:00:00Z')"
   git config user.name "github-actions[bot]"
   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
   git add -A
-  git commit -m "chore: apply custom downstream patches"
+  GIT_AUTHOR_DATE="$UPSTREAM_DATE" \
+  GIT_COMMITTER_DATE="$UPSTREAM_DATE" \
+  git -c commit.gpgsign=false commit -m "chore: apply custom downstream patches"
   echo "==> 补丁已提交至本地构建树：$(git rev-parse --short HEAD)"
 else
   echo "==> 工作树干净，无需额外提交。"
