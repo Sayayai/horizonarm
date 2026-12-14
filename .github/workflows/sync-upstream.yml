@@ -7,13 +7,17 @@ on:
         description: '即使上游没有新提交也强制触发一次完整编译'
         type: boolean
         default: false
+  repository_dispatch:
+    types:
+      - sync-upstream
+      - force-build
 
 permissions:
   contents: write
 
 jobs:
   check-upstream:
-    name: 检查上游更新
+    name: 检查上游更新与补丁兼容性
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -24,11 +28,11 @@ jobs:
       - name: 检出本仓库
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 检查上游提交并同步 lock 文件
+      - name: 检查上游提交、预检补丁并同步 lock 文件
         id: sync
         shell: bash
         env:
-          FORCE_BUILD: ${{ inputs.force_build }}
+          FORCE_BUILD: ${{ inputs.force_build || github.event.action == 'force-build' || github.event.client_payload.force_build == true }}
         run: |
           set -euo pipefail
           source upstream.lock
@@ -44,6 +48,23 @@ jobs:
 
           echo "当前记录: ${CURRENT_REF}"
           echo "最新提交: ${LATEST_SHA}"
+
+          NEED_BUILD=false
+          if [[ "$CURRENT_REF" != "$LATEST_SHA" || "$FORCE_BUILD" == "true" ]]; then
+            NEED_BUILD=true
+          fi
+
+          if [[ "$NEED_BUILD" == "true" ]]; then
+            echo "==> 预检自定义补丁与上游 ${REPO}@${LATEST_SHA:0:8} 的兼容性..."
+            rm -rf /tmp/upstream-check
+            git clone --depth 1 --branch "$BRANCH" "https://github.com/${REPO}.git" /tmp/upstream-check
+            chmod +x scripts/apply-patches.sh
+            if ! ./scripts/apply-patches.sh /tmp/upstream-check patches; then
+              echo "::error::自定义补丁与上游 ${REPO}@${LATEST_SHA:0:8} 存在冲突，已中止同步与编译（请先适配 patches/ 后再触发）。"
+              exit 1
+            fi
+            rm -rf /tmp/upstream-check
+          fi
 
           if [[ "$CURRENT_REF" != "$LATEST_SHA" ]]; then
             cat > upstream.lock <<EOF
@@ -76,6 +97,7 @@ jobs:
       build_amd64: true
       build_arm64: true
       build_sdk: true
+      build_client_sdk: true
       publish_release: true
     permissions:
       contents: write
