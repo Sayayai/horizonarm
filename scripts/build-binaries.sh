@@ -60,10 +60,20 @@ cp -f target/release/horizon-ctl "$CLIENT_STAGE/horizon-ctl"
 cp -f target/release/horizon-server "$CLIENT_STAGE/horizon-server"
 cp -f target/release/horizon-prepare "$CLIENT_STAGE/horizon-prepare"
 
-for f in LICENSE THIRD_PARTY_NOTICES.md; do
-  [ -f "$f" ] && cp -f "$f" "$SERVER_STAGE/$f" && cp -f "$f" "$CLIENT_STAGE/$f"
+for stage in "$SERVER_STAGE" "$CLIENT_STAGE"; do
+  git archive --format=tar HEAD \
+    tools \
+    mods/horizon/src/test/java \
+    crates/horizon-prepare \
+    research-lock.json \
+    LICENSE \
+    LICENSES | tar -x -C "$stage"
 done
-[ -d LICENSES ] && cp -r LICENSES "$SERVER_STAGE/LICENSES" && cp -r LICENSES "$CLIENT_STAGE/LICENSES"
+
+if [ -f THIRD_PARTY_NOTICES.md ]; then
+  cp -f THIRD_PARTY_NOTICES.md "$SERVER_STAGE/THIRD_PARTY_NOTICES.md"
+  cp -f THIRD_PARTY_NOTICES.md "$CLIENT_STAGE/THIRD_PARTY_NOTICES.md"
+fi
 
 cat > "$SERVER_STAGE/BUILD_INFO.txt" <<EOF
 upstream_commit=$(git rev-parse HEAD 2>/dev/null || echo "unknown")

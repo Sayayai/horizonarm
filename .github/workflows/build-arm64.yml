@@ -560,16 +560,46 @@ jobs:
           path: downloaded
 
       - name: 汇总发布资产并生成统一 SHA256SUMS 校验文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
+          mkdir -p release-assets old-sums
+          if gh release download "$TAG" --repo "$GH_REPO" --pattern "SHA256SUMS" --dir old-sums 2>/dev/null && [ -f old-sums/SHA256SUMS ]; then
+            cp -f old-sums/SHA256SUMS release-assets/SHA256SUMS.old
+          fi
+          rm -rf old-sums
+
           # 展平所有构件文件到 release-assets 目录
           find downloaded/ -type f -exec cp -f {} release-assets/ \;
           rm -rf downloaded
 
           cd release-assets
-          rm -f *.sha256 SHA256SUMS*
-          sha256sum * > SHA256SUMS
+          rm -f *.sha256
+          : > SHA256SUMS.kept
+          if [ -f SHA256SUMS.old ]; then
+            python3 -c '
+          import os
+          new_files = {f for f in os.listdir(".") if not f.startswith("SHA256SUMS")}
+          kept = []
+          with open("SHA256SUMS.old", "r", encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.strip().split(None, 1)
+                  if len(parts) == 2:
+                      fname = parts[1].lstrip("*")
+                      if fname not in new_files and not fname.startswith("SHA256SUMS"):
+                          kept.append(f"{parts[0]}  {fname}\n")
+          with open("SHA256SUMS.kept", "w", encoding="utf-8") as out:
+              out.writelines(kept)
+          '
+            rm -f SHA256SUMS.old
+          fi
+          rm -f SHA256SUMS
+          sha256sum $(ls -1 | grep -v '^SHA256SUMS') > SHA256SUMS.new
+          cat SHA256SUMS.new SHA256SUMS.kept | sort -k2 > SHA256SUMS
+          rm -f SHA256SUMS.new SHA256SUMS.kept
           echo "=== 发布资产清单 ==="
           ls -lh
           echo "=== SHA256SUMS ==="
