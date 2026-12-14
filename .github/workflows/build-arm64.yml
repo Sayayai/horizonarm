@@ -49,13 +49,6 @@ on:
         options:
           - ubuntu-24.04
           - ubuntu-22.04
-  push:
-    branches: [main]
-    paths:
-      - 'upstream.lock'
-      - 'patches/**'
-      - 'scripts/**'
-      - '.github/workflows/build-arm64.yml'
   workflow_call:
     inputs:
       upstream_repo:

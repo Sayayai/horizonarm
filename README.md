@@ -45,10 +45,33 @@
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 ```
 
-### 同步上游与云端构建
+### 同步上游与云端构建（每 5 小时自动检测 + 失败熔断 + API 触发）
 
-- 在 GitHub Actions 中运行 **同步上游 Horizon 代码**（`sync-upstream.yml`），会自动检查 `horizon-rust/horizon` 最新提交、更新 `upstream.lock` 并触发完整构建与 Release 发布。
-- 也可以直接运行 **编译 Horizon Linux (AMD64 + ARM64 + 原生 Mod SDK)**（`build-arm64.yml`），自定义是否编译 AMD64 / ARM64、是否包含客户端 SDK 切片以及是否发布 Release。
+云端构建**不会**因普通 `push` 或合并 PR 自动触发，而是采用以下机制：
+
+- **每 5 小时自动检测（`sync-upstream.yml`）**：
+  - 默认按 `UPSTREAM_TRACK=nightly` 每 5 小时检查一次上游 `horizon-rust/horizon` 是否发布了新的官方 Mod SDK（`sdk-*`）；无新发布时几秒退出，不浪费编译资源。
+  - 发现新发布时，先预检 `patches/` 是否冲突，无冲突则自动更新 `upstream.lock` 并触发全架构编译与 Release 发布。
+  - **失败自动熔断**：一旦补丁冲突或编译失败，`auto-disable-on-failure` 会自动禁用 `sync-upstream.yml`，停止每 5 小时重试；修复后在 GitHub Actions 页面点击 **Enable workflow**（或执行 `gh workflow enable sync-upstream.yml`）即可恢复。
+- **手动 / GitHub REST API 触发**（需具备 `Actions: Read and write` 权限的 PAT）：
+  ```bash
+  # 方式 1：workflow_dispatch（检查上游更新，可传 track_mode=main 追主分支，force_build=true 强制重编）
+  curl -X POST \
+    -H "Accept: application/vnd.github+json" \
+    -H "Authorization: Bearer <YOUR_GITHUB_TOKEN>" \
+    https://api.github.com/repos/Sayayai/horizonarm/actions/workflows/sync-upstream.yml/dispatches \
+    -d '{"ref":"main","inputs":{"force_build":"false"}}'
+
+  # 方式 2：repository_dispatch（Webhook 事件：sync-upstream 或 force-build）
+  curl -X POST \
+    -H "Accept: application/vnd.github+json" \
+    -H "Authorization: Bearer <YOUR_GITHUB_TOKEN>" \
+    https://api.github.com/repos/Sayayai/horizonarm/dispatches \
+    -d '{"event_type":"sync-upstream"}'
+
+  # 方式 3：gh CLI 一行触发
+  gh workflow run sync-upstream.yml -R Sayayai/horizonarm
+  ```
 
 ### 本地应用补丁与编译
 

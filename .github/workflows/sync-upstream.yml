@@ -1,19 +1,35 @@
 name: 同步上游 Horizon 代码
 
 on:
+  schedule:
+    # 每 5 小时自动检查一次上游更新（仅在有新发布时才编译）
+    - cron: '0 */5 * * *'
   workflow_dispatch:
     inputs:
+      track_mode:
+        description: '追更模式（留空则读取 upstream.lock：nightly=跟官方 Mod SDK 发布，main=跟主分支最新提交）'
+        type: choice
+        default: ''
+        options:
+          - ''
+          - nightly
+          - main
       force_build:
         description: '即使上游没有新提交也强制触发一次完整编译'
         type: boolean
         default: false
+  repository_dispatch:
+    types:
+      - sync-upstream
+      - force-build
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   check-upstream:
-    name: 检查上游更新
+    name: 检查上游更新与补丁兼容性
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -24,46 +40,98 @@ jobs:
       - name: 检出本仓库
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 检查上游提交并同步 lock 文件
+      - name: 检查上游版本、预检补丁并同步 lock 文件
         id: sync
         shell: bash
         env:
-          FORCE_BUILD: ${{ inputs.force_build }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TRACK: ${{ inputs.track_mode }}
+          FORCE_BUILD: ${{ inputs.force_build || github.event.action == 'force-build' || github.event.client_payload.force_build == true }}
         run: |
           set -euo pipefail
           source upstream.lock
           REPO="${UPSTREAM_REPO:-horizon-rust/horizon}"
           BRANCH="${UPSTREAM_BRANCH:-main}"
           CURRENT_REF="${UPSTREAM_REF:-}"
+          CURRENT_TAG="${UPSTREAM_RELEASE_TAG:-}"
+          TRACK="${INPUT_TRACK:-${UPSTREAM_TRACK:-nightly}}"
 
-          LATEST_SHA="$(git ls-remote "https://github.com/${REPO}.git" "refs/heads/${BRANCH}" | awk 'NR==1 {print $1}')"
-          if [[ -z "$LATEST_SHA" ]]; then
-            echo "::error::无法解析上游 ${REPO} 分支 ${BRANCH}"
-            exit 1
+          LATEST_TAG="$CURRENT_TAG"
+          HAS_UPDATE=false
+
+          if [[ "$TRACK" == "nightly" ]]; then
+            echo "==> 追更模式: nightly（检查上游最新 sdk-* 官方发布）"
+            LATEST_TAG="$(gh api "repos/${REPO}/releases?per_page=20" --jq '[.[] | select(.tag_name | startswith("sdk-"))][0].tag_name // ""')"
+            if [[ -z "$LATEST_TAG" ]]; then
+              echo "::error::无法从 ${REPO} 获取最新的 sdk-* Release"
+              exit 1
+            fi
+            LATEST_SHA="${LATEST_TAG#sdk-}"
+            echo "当前记录 Release: ${CURRENT_TAG:-<none>} (REF: ${CURRENT_REF})"
+            echo "上游最新 Release: ${LATEST_TAG} (SHA: ${LATEST_SHA})"
+            if [[ "$CURRENT_TAG" != "$LATEST_TAG" ]]; then
+              HAS_UPDATE=true
+            fi
+          else
+            echo "==> 追更模式: main（检查上游 ${BRANCH} 分支最新提交）"
+            LATEST_SHA="$(git ls-remote "https://github.com/${REPO}.git" "refs/heads/${BRANCH}" | awk 'NR==1 {print $1}')"
+            if [[ -z "$LATEST_SHA" ]]; then
+              echo "::error::无法解析上游 ${REPO} 分支 ${BRANCH}"
+              exit 1
+            fi
+            echo "当前记录 REF: ${CURRENT_REF}"
+            echo "上游最新 SHA: ${LATEST_SHA}"
+            if [[ "$CURRENT_REF" != "$LATEST_SHA" ]]; then
+              HAS_UPDATE=true
+            fi
           fi
 
-          echo "当前记录: ${CURRENT_REF}"
-          echo "最新提交: ${LATEST_SHA}"
+          # 如果没有更新且非强制编译，直接退出（3 秒结束，不触发编译）
+          if [[ "$HAS_UPDATE" != "true" && "$FORCE_BUILD" != "true" ]]; then
+            echo "==> 上游暂无新版本，跳过本次编译。"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+            echo "sha=${CURRENT_REF:-$LATEST_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-          if [[ "$CURRENT_REF" != "$LATEST_SHA" ]]; then
+          # 强制编译但上游无更新时，沿用当前记录的 REF
+          TARGET_SHA="$LATEST_SHA"
+          if [[ "$HAS_UPDATE" != "true" && -n "$CURRENT_REF" ]]; then
+            TARGET_SHA="$CURRENT_REF"
+          fi
+
+          echo "==> 预检自定义补丁与上游 ${REPO}@${TARGET_SHA:0:8} 的兼容性..."
+          rm -rf /tmp/upstream-check
+          git init /tmp/upstream-check
+          git -C /tmp/upstream-check remote add origin "https://github.com/${REPO}.git"
+          git -C /tmp/upstream-check fetch --depth 1 origin "$TARGET_SHA"
+          git -C /tmp/upstream-check checkout --detach FETCH_HEAD
+          chmod +x scripts/apply-patches.sh
+          if ! ./scripts/apply-patches.sh /tmp/upstream-check patches; then
+            echo "::error::自定义补丁与上游 ${REPO}@${TARGET_SHA:0:8} 存在冲突，已中止同步与编译（定时任务将自动暂停，请适配 patches/ 后重新启用）。"
+            exit 1
+          fi
+          rm -rf /tmp/upstream-check
+
+          if [[ "$HAS_UPDATE" == "true" ]]; then
             cat > upstream.lock <<EOF
           UPSTREAM_REPO=${REPO}
           UPSTREAM_BRANCH=${BRANCH}
-          UPSTREAM_REF=${LATEST_SHA}
+          UPSTREAM_REF=${TARGET_SHA}
+          UPSTREAM_TRACK=${UPSTREAM_TRACK:-nightly}
+          UPSTREAM_RELEASE_TAG=${LATEST_TAG}
           EOF
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add upstream.lock
-            git commit -m "chore: sync upstream ${REPO}@${LATEST_SHA:0:8}"
+            git commit -m "chore: sync upstream ${REPO}@${TARGET_SHA:0:8}"
             git push
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$FORCE_BUILD" == "true" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
-          echo "sha=${LATEST_SHA}" >> "$GITHUB_OUTPUT"
+          echo "sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
 
   trigger-build:
     name: 触发完整云编译流水线
@@ -76,6 +144,25 @@ jobs:
       build_amd64: true
       build_arm64: true
       build_sdk: true
+      build_client_sdk: true
       publish_release: true
     permissions:
       contents: write
+
+  auto-disable-on-failure:
+    name: 失败自动熔断（关闭每 5 小时定时任务）
+    needs: [check-upstream, trigger-build]
+    if: |
+      always() &&
+      (needs.check-upstream.result == 'failure' || needs.trigger-build.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: 自动禁用 sync-upstream.yml 定时同步工作流
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "::warning::上游同步或编译失败，已自动禁用 sync-upstream.yml，停止每 5 小时定时触发！修复问题后请在 Actions 页面点击 Enable workflow 重新开启。"
+          gh workflow disable sync-upstream.yml --repo "${{ github.repository }}"
