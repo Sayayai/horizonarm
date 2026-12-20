@@ -42,7 +42,7 @@ cargo build --release --locked \
 
 echo "==> [2/3] 编译控制端 (horizon-ctl)、专用服守护 (horizon-server) 与资源准备工具 (horizon-prepare)"
 cargo build --release --locked \
-  -p horizon-client-lib --bin horizon-ctl \
+  -p horizon-ctl --bin horizon-ctl \
   -p horizon-server --bin horizon-server \
   -p horizon-prepare --bin horizon-prepare
 
