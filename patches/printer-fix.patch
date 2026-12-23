@@ -1,9 +1,9 @@
 diff --git a/crates/horizon-client/src/lan/hub.rs b/crates/horizon-client/src/lan/hub.rs
-index 8b71a94..6a92de4 100644
+index 7a469fa7..3964fe8f 100644
 --- a/crates/horizon-client/src/lan/hub.rs
 +++ b/crates/horizon-client/src/lan/hub.rs
-@@ -6159,12 +6159,23 @@ impl Hub {
-                 g.use_on_waits.clear();
+@@ -6173,12 +6173,23 @@ impl Hub {
+                 }
              });
          }
 -        // An action the game runs after this pass has a move queued behind it: the
@@ -30,9 +30,9 @@ index 8b71a94..6a92de4 100644
 +        // it, as vanilla handles every packet of the tick in order (#7817,
 +        // #24560).
          loop {
-             if self.discard_closed_input(i) || self.holds_for_move(i) {
-                 if self.pause_for_move(i, &mut credits, events) {
-@@ -6396,13 +6407,10 @@ impl Hub {
+             // What came with the player from another game is done first (`Guest::unhandled`): what is read
+             // meanwhile would pile up behind it with its credit given back.
+@@ -6493,13 +6504,10 @@ impl Hub {
                  }
                  // ServerGamePacketListenerImpl.handlePingRequest: echo on this connection.
                  S::PingRequest(p) => self.send_to(conn, &C::PongResponse(p)),
@@ -44,10 +44,10 @@ index 8b71a94..6a92de4 100644
                      if !self.anticheat_attack(i, p.id, events) {
                          events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
 -                        *held = self.move_queued(i);
+                     } else {
+                         self.record_rejected_attack(i, p.id);
                      }
-                 }
-                 S::Punch(p) => {
-@@ -6592,8 +6600,12 @@ impl Hub {
+@@ -6691,8 +6699,12 @@ impl Hub {
                  // (handlePlayerPositionChange's jumpFromGround) ran a tick after the
                  // Lunge's impulse, and the server took two moves in the next tick
                  // (lunge_motion, every jump phase).
@@ -57,11 +57,11 @@ index 8b71a94..6a92de4 100644
 +                // server lets the move through in the same tick, so a fast
 +                // printer's action, move, action, move stream cannot back up.)
                  S::PlayerAction(p) => {
--                    let stab = p.action == 8;
-                     // RELEASE_USE_ITEM, for the prediction's record: in the tick being heard.
-                     // SWAP_ITEM_WITH_OFFHAND gives the hand in use the other's item, and the client
-                     // goes on using only the same item (`LivingEntity.updatingUsingItem`).
-@@ -6611,10 +6623,8 @@ impl Hub {
+-                    let stab = p.action == 9;
+                     // RELEASE_USE_ITEM and CANCEL_USE_ITEM, for the prediction's record: in the
+                     // tick being heard. SWAP_ITEM_WITH_OFFHAND gives the hand in use the other's
+                     // item, and the client goes on using only the same item
+@@ -6711,10 +6723,8 @@ impl Hub {
                          }
                      });
                      events.push(HostEvent::Packet(conn, Box::new(S::PlayerAction(p))));
@@ -73,7 +73,7 @@ index 8b71a94..6a92de4 100644
                  S::UseItem(p) => {
                      let (off_hand, sequence) = (p.hand == 1, p.sequence);
                      events.push(HostEvent::Packet(conn, Box::new(S::UseItem(p))));
-@@ -6624,7 +6634,6 @@ impl Hub {
+@@ -6724,7 +6734,6 @@ impl Hub {
                              record.used(sequence);
                          }
                      });
@@ -81,7 +81,7 @@ index 8b71a94..6a92de4 100644
                  }
                  // handleSetCarriedItem is the game's. For the prediction's record: a main-hand use
                  // stops on the client where the new slot holds another item, in the tick being
-@@ -6653,18 +6662,16 @@ impl Hub {
+@@ -6753,6 +6762,7 @@ impl Hub {
                  // jumping up a pillar was already clear of the cell their client had
                  // refused: the block went down without the place sound that only the
                  // placer's client plays (BlockItem.place's playSound(player, ...)).
@@ -89,7 +89,9 @@ index 8b71a94..6a92de4 100644
                  S::UseItemOn(p) => {
                      self.block_used(i, p.pos, p.face);
                      let waiting = self.guests[i].awaiting_teleport.is_some();
-                     self.guests.update(i, |g| g.use_on_waits.push_back(waiting));
+@@ -6763,13 +6773,10 @@ impl Hub {
+                         }
+                     });
                      events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
 -                    *held = self.move_queued(i);
                  }
@@ -102,7 +104,7 @@ index 8b71a94..6a92de4 100644
                  }
                  // ContainerInput's codec (ByIdMap, OutOfBoundsStrategy.ZERO) reads an
                  // unknown click type as PICKUP.
-@@ -6736,19 +6743,15 @@ impl Hub {
+@@ -6843,19 +6850,15 @@ impl Hub {
          if self.anticheat.is_some() {
              self.anticheat_moved(i, pos, rot, flags);
          }
@@ -127,7 +129,7 @@ index 8b71a94..6a92de4 100644
          let g = &self.guests[i];
          // handleMovePlayer: nothing moves before the client has loaded.
          if g.landing || !g.client_loaded() {
-@@ -8290,7 +8293,8 @@ fn wrap_degrees(degrees: f32) -> f32 {
+@@ -8565,7 +8568,8 @@ fn wrap_degrees(degrees: f32) -> f32 {
  }
  
  /// The packets of one player handled in a tick; the rest wait for the next.
@@ -138,7 +140,7 @@ index 8b71a94..6a92de4 100644
  /// Hub retention uses provider byte credit instead; raw input never uses this cap.
  pub(crate) const INBOX_LIMIT: usize = 20 * PACKETS_PER_TICK;
 diff --git a/crates/horizon-client/src/lan/hub/moves.rs b/crates/horizon-client/src/lan/hub/moves.rs
-index 7534220..36ca44c 100644
+index 733eec5a..c78e81d3 100644
 --- a/crates/horizon-client/src/lan/hub/moves.rs
 +++ b/crates/horizon-client/src/lan/hub/moves.rs
 @@ -1,6 +1,5 @@
@@ -150,7 +152,7 @@ index 7534220..36ca44c 100644
  use super::*;
  impl Hub {
      /// Whether guest `g` hovering at `at` can't fall yet, for a while the server sets: on its
-@@ -74,21 +73,4 @@ impl Hub {
+@@ -77,21 +76,4 @@ impl Hub {
              self.kick(conn, translatable("multiplayer.disconnect.flying", &[]));
          }
      }
@@ -173,10 +175,10 @@ index 7534220..36ca44c 100644
 -    }
  }
 diff --git a/crates/horizon-client/src/lan/hub/tests.rs b/crates/horizon-client/src/lan/hub/tests.rs
-index 68029a8..3ceafdb 100644
+index a6e77288..db222bc4 100644
 --- a/crates/horizon-client/src/lan/hub/tests.rs
 +++ b/crates/horizon-client/src/lan/hub/tests.rs
-@@ -3101,11 +3101,12 @@ fn a_ridden_mobs_effects_go_to_its_rider_from_mounting_to_dismounting() {
+@@ -3180,11 +3180,12 @@ fn a_ridden_mobs_effects_go_to_its_rider_from_mounting_to_dismounting() {
  }
  
  /// Minecraft.startAttack sends the attack, then the arm swing, and the next client tick
@@ -193,7 +195,7 @@ index 68029a8..3ceafdb 100644
      let (mut hub, _rx) = hub_with_a_guest();
      {
          let value = 0;
-@@ -3158,13 +3159,9 @@ fn an_attacks_swing_goes_with_it_past_the_move_behind() {
+@@ -3220,13 +3221,9 @@ fn an_attacks_swing_goes_with_it_past_the_move_behind() {
          matches!(handled[..], [S::Attack(_), S::Punch(_)]),
          "the game was handed {handled:?}"
      );
@@ -210,7 +212,7 @@ index 68029a8..3ceafdb 100644
  }
  
  /// Drains guest 0's inbox holding a player action (`action`) and the move
-@@ -3234,29 +3231,25 @@ fn drain_then_move(
+@@ -3279,29 +3276,25 @@ fn drain_then_move(
      (hub, handled, before)
  }
  
